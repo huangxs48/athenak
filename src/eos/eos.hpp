@@ -29,11 +29,34 @@ struct EOS_Data {
   Real iso_cs;       // isothermal sound speed
   bool is_ideal;     // flag to denote ideal gas EOS
   Real dfloor, pfloor, tfloor, sfloor;  // density, pressure, temperature, entropy floors
+  // temperature below which the tfloor reset is applied (code units, P/rho).  Defaults
+  // to tfloor, i.e. tfloor acts as a plain minimum temperature.  With
+  // tfloor_trigger < tfloor, tfloor becomes a RESET value: only cells whose recovered
+  // temperature drops below tfloor_trigger are set to tfloor; gas between the two is
+  // left untouched.  Only used when use_tfloor is true.
+  Real tfloor_trigger;
   Real gamma_max;    // ceiling on Lorentz factor in SR/GR
   Real sigma_max;    // ceiling on magnetization in MHD
 
   int debug_eos_statistic; //xiaoshan: flag to check if want to account for EOS flags using scalar
   int debug_fill_zero; //xiaoshan: flag to fill zero to passaive scalars
+
+  // true if tfloor set above its default: then rho*tfloor replaces pfloor (SR/GR c2p, recon)
+  bool use_tfloor = false;
+
+  // pressure floor for a given density: rho*tfloor if tfloor set, else pfloor.
+  // This is the value a floored cell is SET to (the reset value).
+  KOKKOS_INLINE_FUNCTION
+  Real PressureFloor(const Real dens) const {
+    return use_tfloor ? dens*tfloor : pfloor;
+  }
+
+  // pressure below which the floor is APPLIED: rho*tfloor_trigger if tfloor set, else
+  // pfloor.  Equal to PressureFloor() unless tfloor_trigger < tfloor.
+  KOKKOS_INLINE_FUNCTION
+  Real PressureFloorTrigger(const Real dens) const {
+    return use_tfloor ? dens*tfloor_trigger : pfloor;
+  }
 
   // IDEAL GAS PRESSURE: converts primitive variable (either internal energy density e
   // or temperature e/d) into pressure.
@@ -194,6 +217,15 @@ struct EOS_Data {
   }
 };
 
+// number of leading passive scalars used as EOS debug counters (see ideal_grhyd.cpp)
+constexpr int NDEBUG_EOS = 6;
+
+// debug counter scalars in use: 0 when debugging off, never more than nscal
+inline int NumDebugScalars(const EOS_Data &eos, const int nscal) {
+  if (eos.debug_eos_statistic != 1) return 0;
+  return (nscal < NDEBUG_EOS) ? nscal : NDEBUG_EOS;
+}
+
 //----------------------------------------------------------------------------------------
 //! \class EquationOfState
 //! \brief Abstract base class for EOS.
@@ -205,6 +237,10 @@ class EquationOfState {
 
   MeshBlockPack* pmy_pack;
   EOS_Data eos_data;
+
+  // EOS debug counters: each counter adds at most once per cell per RK stage
+  int debug_stage_id = 0;           // bumped once per stage in Hydro::RKUpdate
+  DvceArray5D<int> debug_stamp;     // (NDEBUG_EOS,m,k,j,i): last stage each counter added
 
   // virtual functions to convert cons to prim in either Hydro or MHD (depending on
   // arguments), overwritten in derived eos classes
